@@ -1,0 +1,165 @@
+manifest:
+  version: "0.1.3"
+  schema: https://a2as.org/cert/schema
+  subject:
+    name: gabrielcassimiro17/brand-monitor-agent
+    source: https://github.com/gabrielcassimiro17/brand-monitor-agent
+    branch: main
+    commit: "7fb40c31"
+    scope: [brand-monitor/brand_monitor_agent/agent.py, brand-monitor/brand_monitor_agent/agents/compile_agent.py, brand-monitor/brand_monitor_agent/agents/news_agent.py,
+      brand-monitor/brand_monitor_agent/agents/reddit_agent.py, brand-monitor/brand_monitor_agent/agents/twitter_agent.py,
+      brand-monitor/brand_monitor_agent/tools.py]
+  issued:
+    by: A2AS.org
+    at: '2026-02-11T16:41:18Z'
+    url: https://a2as.org/certified/agents/gabrielcassimiro17/brand-monitor-agent
+  signatures:
+    digest: sha256:TfyWApZHG4_eGfYEBC5UXYu4s7ULSZTcI0mWdjkj-qU
+    key: ed25519:7jro0qEzkAoPoBzhO5XkMJw9O5ayoBBq5IRrSdRX0kQ
+    sig: ed25519:pAi-IoYGl8DitJ3lmINU0raMeF3PLMwq7Gths-sSFNbFha30tFCfpp17X5L-BfyJaz1ScyLwE6aMV2bCXRJHBA
+
+agents:
+  brand_monitor_workflow:
+    type: instance
+    params:
+      name: BrandMonitorWorkflow
+      sub_agents: [parallel_fetch, compile_agent]
+  compile_agent:
+    type: instance
+    models: [gemini-2.0-flash]
+    params:
+      name: ReportCompiler
+      description: Combine all source-specific analyses into one cohesive brand report.
+      instruction: ['You have three inputs in state: ''twitter_report'', ''reddit_report'', and ''news_report''. Compile these
+          into a single, structured brand monitoring report that includes an executive summary and key takeaways from each
+          source.Return the report in markdown format.']
+      output_key: final_report
+      function: create_compile_agent
+  news_agent:
+    type: instance
+    models: [gemini-2.0-flash]
+    tools: [get_posts]
+    params:
+      name: NewsFetcher
+      description: Analyze recent news articles for the target company.
+      instruction: ['Use the get_posts tool with source=''news'' and company=state[''company''] to fetch the 5 latest articles.
+          Then write a concise report highlighting the main themes and sentiment in the news coverage.']
+      output_key: news_report
+      function: create_news_agent
+  parallel_fetch:
+    type: instance
+    params:
+      name: FetchParallel
+      sub_agents: [twitter_agent, reddit_agent, news_agent]
+  reddit_agent:
+    type: instance
+    models: [gemini-2.0-flash]
+    tools: [get_posts]
+    params:
+      name: RedditFetcher
+      description: Analyze recent Reddit discussions for the target company.
+      instruction: ['Use the get_posts tool with source=''reddit'' and company=state[''company''] to fetch the top 5 posts.
+          Then write a concise report highlighting the main themes, sentiment, and any notable discussions.']
+      output_key: reddit_report
+      function: create_reddit_agent
+  twitter_agent:
+    type: instance
+    models: [gemini-2.0-flash]
+    tools: [get_posts]
+    params:
+      name: TwitterFetcher
+      description: Analyze recent tweets for the target company.
+      instruction: ['Use the get_posts tool with source=''twitter'' and company=state[''company''] to fetch the 5 most recent
+          tweets. Then write a concise report highlighting the main themes, overall sentiment, and any key influencers or
+          popular hashtags.']
+      output_key: twitter_report
+      function: create_twitter_agent
+
+models:
+  gemini-2.0-flash:
+    type: literal
+    agents: [news_agent, twitter_agent, reddit_agent, compile_agent]
+
+tools:
+  get_posts:
+    type: function
+    agents: [news_agent, twitter_agent, reddit_agent]
+    params:
+      description: |-
+        Asynchronously fetches posts or articles for the given company name and source using the MCP toolset.
+
+        Args:
+            company_name (str): The name of the company to search.
+            source (str): The source to search ('twitter', 'reddit', or 'news').
+
+        Returns:
+            str: The result of the tool execution as a string.
+
+mcp:
+  tools:
+    type: network
+    url: http://127.0.0.1:7001/mcp
+    params:
+      class: MCPToolset
+      method: from_server
+      connection_type: SseServerParams
+
+teams:
+  brand_monitor_workflow:
+    type: sequential
+    agents: [brand_monitor_workflow, parallel_fetch, compile_agent]
+  parallel_fetch:
+    type: parallel
+    agents: [parallel_fetch, twitter_agent, reddit_agent, news_agent]
+
+imports:
+  agent: agent
+  compile_agent: agents.compile_agent.compile_agent
+  get_posts: tools.get_posts
+  LlmAgent: google.adk.agents.LlmAgent
+  MCPToolset: google.adk.tools.mcp_tool.mcp_toolset.MCPToolset
+  news_agent: agents.news_agent.news_agent
+  ParallelAgent: google.adk.agents.ParallelAgent
+  reddit_agent: agents.reddit_agent.reddit_agent
+  SequentialAgent: google.adk.agents.SequentialAgent
+  SseServerParams: google.adk.tools.mcp_tool.mcp_toolset.SseServerParams
+  twitter_agent: agents.twitter_agent.twitter_agent
+
+functions:
+  create_compile_agent:
+    type: sync
+    module: brand-monitor.brand_monitor_agent.agents.compile_agent
+    params:
+      returns: LlmAgent
+  create_news_agent:
+    type: sync
+    module: brand-monitor.brand_monitor_agent.agents.news_agent
+    params:
+      returns: LlmAgent
+  create_reddit_agent:
+    type: sync
+    module: brand-monitor.brand_monitor_agent.agents.reddit_agent
+    params:
+      returns: LlmAgent
+  create_twitter_agent:
+    type: sync
+    module: brand-monitor.brand_monitor_agent.agents.twitter_agent
+    params:
+      returns: LlmAgent
+  get_posts:
+    type: async
+    module: brand-monitor.brand_monitor_agent.tools
+    args: [company_name, source]
+    params:
+      returns: str
+
+networks:
+  "127.0.0.1":
+    type: api
+    actions: [connect]
+    urls: [/mcp]
+    protocols: [http]
+    ports: ["7001"]
+    params:
+      caller: [from_server, get_posts]
+      links: [MCPToolset, url]
